@@ -9,6 +9,7 @@ requires
 
 contains
   LearningReg in '../design/LearningReg.pas',
+  ArtiLearning.Networks in '../src/ArtiLearning.Networks.pas',
   ArtiLearning.Rules in '../src/ArtiLearning.Rules.pas',
   ArtiLearning.Learner in '../src/ArtiLearning.Learner.pas';
 

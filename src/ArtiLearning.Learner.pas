@@ -1,5 +1,6 @@
-{ Learns by trying: Q-learning with a table, and with a memory of what has happened. The program tells through events what can be seen and how good an action
-  was, and the component finds out what to do in which situation. }
+{ Learns by trying: Q-learning with a table or with a neural network, and with a memory of what has happened. The program
+  tells through events what can be seen and how good an action was, and the component finds out what to do in which
+  situation. }
 unit ArtiLearning.Learner;
 
 {$ifdef FPC}{$mode delphi}{$H+}{$endif}
@@ -7,7 +8,7 @@ unit ArtiLearning.Learner;
 interface
 
 uses
-  SysUtils, Classes, ArtiLearning.Rules;
+  SysUtils, Classes, ArtiLearning.Networks, ArtiLearning.Rules;
 
 type
   { A number that is seen before a decision }
@@ -57,6 +58,10 @@ type
   { Nothing to do; random actions to find limits; learning; comparing what was learned with always doing the same }
   TLearnPhase = (lpIdle, lpLooking, lpLearning, lpTesting);
 
+  { What becomes of the experience: a table with a place for every situation, for two or three inputs; or a neural
+    network, which also knows what to do between the situations that it has seen, for many inputs }
+  TLearnMethod = (lmTable, lmNetwork);
+
   { Begins an episode. The same seed has to lead to the same chances. Seen has a number for every input. }
   TLearnStartEvent = procedure(Sender: TObject; Seed: Int64; var Seen: TNumbers; var IsOver: Boolean) of object;
   { Does this, with a value for every choice, and tells what is seen then. The larger the reward, the better. }
@@ -76,7 +81,8 @@ type
   private
     FInputs: TLearnInputs;
     FChoices: TLearnChoices;
-    FEpisodes, FTrials, FMostStates: Integer;
+    FMethod: TLearnMethod;
+    FEpisodes, FTrials, FMostStates, FNeurons: Integer;
     FSeed: Int64;
     FDiscount, FLeastCuriosity: Double;
     FRule: TLearnedRule;
@@ -96,7 +102,14 @@ type
       State, Action, Following: Integer;
       Reward: Double;
     end;
-    FMemoryCount, FMemoryNext: Integer;
+    FMemoryCount, FMemoryNext, FMostMemory: Integer;
+    { For a network: what was seen then, with a number for every input }
+    FLooks: array of Single;
+    { What learns, what follows it slowly and tells what is to be expected, and what follows it still slower. The last
+      one becomes the rule, because the first one never quite comes to rest. }
+    FPupil, FGuide, FMean: TNetwork;
+    { Rewards are divided by this, so that what they add up to is neither large nor tiny }
+    FRewardScale: Double;
     FRecent: Double;
     FScores: array of TLearnScore;
     FLearnedScore, FGain, FGainError: Double;
@@ -115,9 +128,18 @@ type
     procedure Remember(State, Action: Integer; const Reward: Double; Following: Integer);
     { Learns from everything that it remembers, until that changes nothing any more }
     procedure Think;
+    { The same with a network. Study learns from this many lessons, and looks this many steps ahead. }
+    procedure RememberLook(const Seen: TNumbers; Action: Integer);
+    function NetworkChoice(Network: TNetwork; const Seen: TNumbers): Integer;
+    procedure Study(Count, Ahead: Integer; const Speed: Double);
+    function LookAround: Boolean;
+    function MeanNetwork: TNetwork;
+    procedure Examine(var Best: Double);
+    function LearnNetwork: Boolean;
     procedure CheckSeen(const Seen: TNumbers);
     { One episode. Fixed is the action, or -1 for the rule, or -2 for chance }
     function RunFixed(Seed: Int64; Fixed: Integer): Double;
+    function RunNetwork(Seed: Int64; const Curiosity: Double; out Steps: Integer): Double;
     function RunLearning(Seed: Int64; const Curiosity: Double): Double;
     function FindCuts: Boolean;
     function Compare: Boolean;
@@ -156,6 +178,10 @@ type
     property Trials: Integer read FTrials write FTrials default 200;
     { The same seed learns the same rule. }
     property Seed: Int64 read FSeed write FSeed default 1;
+    property Method: TLearnMethod read FMethod write FMethod default lmTable;
+    { In each of the two layers of a network }
+    property Neurons: Integer read FNeurons write FNeurons default 32;
+    { Of a table }
     property MostStates: Integer read FMostStates write FMostStates default 60000;
     { What a reward is worth one step later. 1 counts all rewards of an episode alike. }
     property Discount: Double read FDiscount write FDiscount;
@@ -198,6 +224,28 @@ const
   EnoughTries = 5;
   { The table of values has not more numbers than this. }
   MostNumbers = 20000000;
+  { Steps that the network learns from at a time }
+  Lesson = 32;
+  { How often it learns: after so many steps, but at least and at most so often altogether }
+  StepsPerLesson = 2;
+  LeastLessons = 20000;
+  MostLessons = 200000;
+  { How far it goes each time, at first and at the end }
+  FirstSpeed = 1E-3;
+  LastSpeed = 1E-4;
+  { How fast the others follow }
+  GuideShare = 0.005;
+  MeanShare = 0.001;
+  { So many steps the network looks at what has really happened, before it relies on what it expects. Many of them spread
+    news fast at first, and few of them are not misled by the actions by chance among them. }
+  FirstAhead = 10;
+  LastAhead = 4;
+  { The network learns from this part of what it remembers, the newest. }
+  FreshShare = 0.5;
+  { The network is tried so many times in new episodes, from this part of learning on. }
+  Exams = 20;
+  FirstExam = 0.3;
+  ExamSeed = 500000000;
 
 { TLearnInput }
 
@@ -273,6 +321,7 @@ begin
   FTrials := 200;
   FSeed := 1;
   FMostStates := 60000;
+  FNeurons := 32;
   FDiscount := 1;
   FLeastCuriosity := 0.02;
 end;
@@ -305,26 +354,9 @@ begin
   Result := FScores[Index];
 end;
 
-{ Its own chances (xorshift64*), so that the program can use Random for something else }
-{$push}{$Q-}{$R-}
-function NextOf(var State: QWord): QWord;
-begin
-  State := State xor (State shr 12);
-  State := State xor (State shl 25);
-  State := State xor (State shr 27);
-  Result := State * QWord($2545F4914F6CDD1D);
-end;
-
-function FirstOf(Seed: Int64): QWord;
-begin
-  Result := QWord(Seed) * QWord($9E3779B97F4A7C15) + QWord($BF58476D1CE4E5B9);
-  if Result = 0 then Result := 1;
-end;
-{$pop}
-
 function TQLearner.NextShare: Double;
 begin
-  Result := (NextOf(FChance) shr 11) / 9007199254740992.0;
+  Result := ShareOf(FChance);
 end;
 
 function TQLearner.NextChance(Count: Integer): Integer;
@@ -409,8 +441,8 @@ end;
 
 procedure TQLearner.Remember(State, Action: Integer; const Reward: Double; Following: Integer);
 begin
-  if (FMemoryCount = Length(FMemory)) and (FMemoryCount < MostMemory) then
-    SetLength(FMemory, Min(MostMemory, 2 * FMemoryCount + 1024));
+  if (FMemoryCount = Length(FMemory)) and (FMemoryCount < FMostMemory) then
+    SetLength(FMemory, Min(FMostMemory, 2 * FMemoryCount + 1024));
   if FMemoryNext = Length(FMemory) then FMemoryNext := 0;
   FMemory[FMemoryNext].State := State;
   FMemory[FMemoryNext].Action := Action;
@@ -477,7 +509,7 @@ begin
   begin
     CheckSeen(Seen);
     Action := Fixed;
-    if Fixed < 0 then Action := FRule.Table[FRule.StateOf(Seen)];
+    if Fixed < 0 then Action := FRule.ActionOf(Seen);
     Reward := 0;
     FOnStep(Self, FRule.ActionValues(Action), Seen, Reward, IsOver);
     Result := Result + Reward;
@@ -517,6 +549,247 @@ begin
     Remember(State, Action, Reward, Following);
     State := Following;
   end;
+end;
+
+{ Its following step is the next place, unless the episode is over. An older place is always overwritten first. }
+procedure TQLearner.RememberLook(const Seen: TNumbers; Action: Integer);
+var
+  I, First: Integer;
+begin
+  Remember(0, Action, 0, 0);
+  if Length(FLooks) < Length(FMemory) * FInputs.Count then SetLength(FLooks, Length(FMemory) * FInputs.Count);
+  First := (FMemoryNext - 1) * FInputs.Count;
+  for I := 0 to High(Seen) do FLooks[First + I] := Seen[I];
+end;
+
+function TQLearner.NetworkChoice(Network: TNetwork; const Seen: TNumbers): Integer;
+var
+  Worth: TNumbers;
+  I: Integer;
+begin
+  Worth := Network.Ask(Seen);
+  Result := 0;
+  for I := 1 to FActions - 1 do
+    if Worth[I] > Worth[Result] then Result := I;
+end;
+
+function TQLearner.RunNetwork(Seed: Int64; const Curiosity: Double; out Steps: Integer): Double;
+var
+  Seen: TNumbers;
+  IsOver: Boolean;
+  Action: Integer;
+  Reward: Double;
+begin
+  Result := 0;
+  Steps := 0;
+  Seen := nil;
+  IsOver := False;
+  FOnStart(Self, Seed, Seen, IsOver);
+  while not IsOver do
+  begin
+    CheckSeen(Seen);
+    if (FPupil = nil) or (NextShare < Curiosity) then Action := NextChance(FActions)
+    else Action := NetworkChoice(FPupil, Seen);
+    RememberLook(Seen, Action);
+    Reward := 0;
+    FOnStep(Self, FRule.ActionValues(Action), Seen, Reward, IsOver);
+    if IsNan(Reward) or IsInfinite(Reward) then raise ELearning.Create('The reward is not a number.');
+    Result := Result + Reward;
+    FMemory[FMemoryNext - 1].Reward := Reward;
+    if IsOver then FMemory[FMemoryNext - 1].Following := -1;
+    Inc(Steps);
+  end;
+end;
+
+{ The network has an output for every action, and one more for the situation itself. What an action is worth is the
+  last one and how much its own is above the mean of the others, so that what matters little does not drown in what
+  the situation is worth. }
+procedure TQLearner.Study(Count, Ahead: Integer; const Speed: Double);
+var
+  I, J, Turn, Place, Next, Best, Inputs: Integer;
+  Look, Outputs, Slopes: TNumbers;
+  Target, Mean, Wrong, Weight: Double;
+
+  function Worth(const Outputs: TNumbers; Action: Integer): Double;
+  var
+    I: Integer;
+  begin
+    Result := 0;
+    for I := 0 to FActions - 1 do Result := Result + Outputs[I];
+    Result := Outputs[FActions] + Outputs[Action] - Result / FActions;
+  end;
+
+begin
+  Inputs := FInputs.Count;
+  Look := nil;
+  Slopes := nil;
+  SetLength(Look, Inputs);
+  SetLength(Slopes, FActions + 1);
+  for Turn := 1 to Count do
+  begin
+    for I := 1 to Lesson do
+    begin
+      { Older steps are from a time when more was left to chance. }
+      Place := FMemoryNext - 1 - NextChance(Ceil(FreshShare * FMemoryCount));
+      if Place < 0 then Inc(Place, FMemoryCount);
+      { What the next steps have really brought, and then what the network expects }
+      Target := 0;
+      Weight := FRewardScale;
+      Next := Place;
+      for J := 1 to Ahead do
+      begin
+        Target := Target + Weight * FMemory[Next].Reward;
+        Weight := Weight * FDiscount;
+        if FMemory[Next].Following < 0 then
+        begin
+          Next := -1;
+          Break;
+        end;
+        Inc(Next);
+        if Next = Length(FMemory) then Next := 0;
+      end;
+      if Next >= 0 then
+      begin
+        for J := 0 to Inputs - 1 do Look[J] := FLooks[Next * Inputs + J];
+        { One decides and the other one judges, or both would believe in the same luck. }
+        Best := NetworkChoice(FPupil, Look);
+        Target := Target + Weight * Worth(FGuide.Ask(Look), Best);
+      end;
+      for J := 0 to Inputs - 1 do Look[J] := FLooks[Place * Inputs + J];
+      Outputs := FPupil.Ask(Look);
+      Wrong := EnsureRange(Worth(Outputs, FMemory[Place].Action) - Target, -1, 1);
+      Mean := Wrong / FActions;
+      for J := 0 to FActions - 1 do Slopes[J] := -Mean;
+      Slopes[FMemory[Place].Action] := Wrong - Mean;
+      Slopes[FActions] := Wrong;
+      FPupil.Teach(Slopes);
+    end;
+    FPupil.Improve(Speed);
+    FGuide.Follow(FPupil, GuideShare);
+    FMean.Follow(FPupil, MeanShare);
+  end;
+end;
+
+{ Random episodes, which tell how large everything is }
+function TQLearner.LookAround: Boolean;
+var
+  I, J, Steps, Place: Integer;
+  Shifts, Scales: TNumbers;
+  Sum, Total, Squares, Value: Double;
+begin
+  Enter(lpLooking, LookingEpisodes);
+  for I := 0 to LookingEpisodes - 1 do
+  begin
+    RunNetwork(FSeed + I, 1, Steps);
+    if not GoOn then Exit(False);
+  end;
+  if FMemoryCount = 0 then raise ELearning.Create('No action was asked for in any episode.');
+  Shifts := nil;
+  Scales := nil;
+  SetLength(Shifts, FInputs.Count);
+  SetLength(Scales, FInputs.Count);
+  for J := 0 to High(Shifts) do
+  begin
+    Total := 0;
+    for I := 0 to FMemoryCount - 1 do Total := Total + FLooks[I * FInputs.Count + J];
+    Shifts[J] := Total / FMemoryCount;
+    Squares := 0;
+    for I := 0 to FMemoryCount - 1 do Squares := Squares + Sqr(FLooks[I * FInputs.Count + J] - Shifts[J]);
+    Scales[J] := 1;
+    if Squares > 1E-12 * FMemoryCount * Max(1, Sqr(Shifts[J])) then Scales[J] := 1 / Sqrt(Squares / FMemoryCount);
+  end;
+  { What comes after every step until the end }
+  Sum := 0;
+  Total := 0;
+  Squares := 0;
+  for I := FMemoryCount - 1 downto 0 do
+  begin
+    if FMemory[I].Following < 0 then Sum := 0;
+    Sum := FMemory[I].Reward + FDiscount * Sum;
+    Total := Total + Sum;
+    Squares := Squares + Sqr(Sum);
+  end;
+  Total := Total / FMemoryCount;
+  Value := Squares / FMemoryCount - Sqr(Total);
+  FRewardScale := 1;
+  if Value > 1E-12 * Max(1E-12, Squares / FMemoryCount) then FRewardScale := 1 / Sqrt(Value);
+  FPupil := TNetwork.Create([FInputs.Count, FNeurons, FNeurons, FActions + 1]);
+  FPupil.Shuffle(FChance);
+  FPupil.Shifts := Shifts;
+  FPupil.Scales := Scales;
+  { It begins with what is usual. }
+  Place := High(FPupil.Weights);
+  FPupil.Weights[Place] := Total * FRewardScale;
+  FGuide := TNetwork.Create([1, 1]);
+  FGuide.Assign(FPupil);
+  FMean := TNetwork.Create([1, 1]);
+  FMean.Assign(FPupil);
+  Result := True;
+end;
+
+{ More experience does not always make a network better: it forgets what has become rare. So the best one stays, in
+  the same episodes for all of them. }
+procedure TQLearner.Examine(var Best: Double);
+var
+  Kept: TNetwork;
+  Sum: Double;
+  I, Count: Integer;
+begin
+  Kept := nil;
+  if FRule.Network <> nil then
+  begin
+    Kept := TNetwork.Create([1, 1]);
+    Kept.Assign(FRule.Network);
+  end;
+  try
+    FRule.Network := MeanNetwork;
+    Count := EnsureRange(FEpisodes div 100, 5, 50);
+    Sum := 0;
+    for I := 0 to Count - 1 do Sum := Sum + RunFixed(FSeed + ExamSeed + I, -1);
+    if (Kept <> nil) and (Best >= Sum) then
+    begin
+      FRule.Network := Kept;
+      Kept := nil;
+    end
+    else Best := Sum;
+  finally
+    Kept.Free;
+  end;
+end;
+
+{ What the rule needs of it: only the outputs of the actions, in numbers that can be written down }
+function TQLearner.MeanNetwork: TNetwork;
+begin
+  Result := TNetwork.Create([1, 1]);
+  Result.Assign(FMean);
+  Result.KeepOutputs(FActions);
+  Result.RoundWeights(6);
+end;
+
+function TQLearner.LearnNetwork: Boolean;
+var
+  I, Steps: Integer;
+  Reward, Part, Best: Double;
+begin
+  Best := 0;
+  for I := 0 to FInputs.Count - 1 do FRule.AddInput(FInputs[I].Name, nil);
+  if FInputs.Count = 0 then raise ELearning.Create('A network needs something to look at.');
+  if FNeurons < 1 then raise ELearning.Create('Neurons has to be at least 1.');
+  FMostMemory := Min(MostMemory, MostNumbers div FInputs.Count);
+  if not LookAround then Exit(False);
+  Enter(lpLearning, FEpisodes);
+  for I := 0 to FEpisodes - 1 do
+  begin
+    Part := I / FEpisodes;
+    Reward := RunNetwork(FSeed + LookingEpisodes + I, Max(FLeastCuriosity, 1 - Part / CuriousShare), Steps);
+    FRecent := FRecent + (Reward - FRecent) / Min(I + 1, 100);
+    Study(EnsureRange(Steps div StepsPerLesson, Ceil(LeastLessons / FEpisodes), Max(1, MostLessons div FEpisodes)),
+      Round(FirstAhead + (LastAhead - FirstAhead) * Min(1, Part / CuriousShare)), FirstSpeed + (LastSpeed - FirstSpeed) * Part);
+    if (I = FEpisodes - 1) or ((I + 1) mod Max(1, FEpisodes div Exams) = 0) and (Part >= FirstExam) then
+      Examine(Best);
+    if not GoOn then Exit(False);
+  end;
+  Result := True;
 end;
 
 procedure SortNumbers(var Items: TNumbers; First, Last: Integer);
@@ -715,7 +988,7 @@ begin
     if not Go(I, FTrials) then Exit(False);
   Sort(Last);
   { Where it has never been: what is best without looking }
-  for State := 0 to FRule.StateCount - 1 do
+  if FMethod = lmTable then for State := 0 to FRule.StateCount - 1 do
   begin
     Best := BestOf(State);
     if Best < 0 then Best := FScores[0].Action;
@@ -753,6 +1026,8 @@ var
     I: Integer;
     Reward: Double;
   begin
+    FMostMemory := MostMemory;
+    if FMethod = lmNetwork then Exit(LearnNetwork and Compare);
     if not FindCuts then Exit(False);
     FRule.MakeTable(FMostStates);
     if Int64(FRule.StateCount) * FActions > MostNumbers then
@@ -806,6 +1081,10 @@ begin
     FWorth := nil;
     FCounts := nil;
     FMemory := nil;
+    FLooks := nil;
+    FreeAndNil(FPupil);
+    FreeAndNil(FGuide);
+    FreeAndNil(FMean);
     { Not half of a rule }
     if not Result then FRule.Clear;
   end;
