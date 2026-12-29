@@ -1,0 +1,15 @@
+package ArtiLearning;
+
+{$DESCRIPTION 'Arti Learning: finds out by trying what to do when'}
+
+requires
+  rtl,
+  vcl,
+  designide;
+
+contains
+  LearningReg in '../design/LearningReg.pas',
+  ArtiLearning.Rules in '../src/ArtiLearning.Rules.pas',
+  ArtiLearning.Learner in '../src/ArtiLearning.Learner.pas';
+
+end.

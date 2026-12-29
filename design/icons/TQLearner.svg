@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-linejoin="round" stroke-linecap="round">
+  <!-- A table in which the best choices are found again and again -->
+  <path d="M1.5 2.5 H16.5 V17.5 H1.5 Z" fill="#FFFFFF" stroke="#485A70"/>
+  <path d="M1.5 2.5 H6.5 V7.5 H1.5 Z M11.5 7.5 H16.5 V12.5 H11.5 Z M6.5 12.5 H11.5 V17.5 H6.5 Z" fill="#2078C8" stroke="#485A70"/>
+  <path d="M6.5 2.5 V17.5 M11.5 2.5 V17.5 M1.5 7.5 H16.5 M1.5 12.5 H16.5" fill="none" stroke="#485A70"/>
+  <circle cx="17" cy="17" r="5.5" fill="#F5B82E" stroke="#485A70"/>
+  <path d="M19.6 17 A2.6 2.6 0 1 1 18.2 14.7 M18.6 13.2 L18.4 14.9 L16.8 14.8" fill="none" stroke="#485A70" stroke-width="1.2"/>
+</svg>
