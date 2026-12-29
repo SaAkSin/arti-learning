@@ -4,7 +4,7 @@ program LearningTests;
 {$mode delphi}{$H+}
 
 uses
-  SysUtils, Classes, Math, ArtiLearning.Rules, ArtiLearning.Learner;
+  SysUtils, Classes, Math, ArtiLearning.Networks, ArtiLearning.Rules, ArtiLearning.Learner;
 
 type
   { A shelf for ten days. Every evening somebody orders, and every day some are sold. What is left and what is missing
@@ -19,6 +19,20 @@ type
     procedure Start(Sender: TObject; Seed: Int64; var Seen: TNumbers; var IsOver: Boolean);
     procedure Step(Sender: TObject; const Action: TNumbers; var Seen: TNumbers; var Reward: Double; var IsOver: Boolean);
     procedure Progress(Sender: TObject);
+  end;
+
+  { Six lines with room for ten. At every step one is served and one or two arrive. Who finds no room is lost. The
+    longest line is the best choice, which a table with few levels cannot see. }
+  TLines = class
+    Learner: TQLearner;
+    Lines: array[0..5] of Integer;
+    Time: Integer;
+    Chance: QWord;
+    constructor Create;
+    destructor Destroy; override;
+    function Look: TNumbers;
+    procedure Start(Sender: TObject; Seed: Int64; var Seen: TNumbers; var IsOver: Boolean);
+    procedure Step(Sender: TObject; const Action: TNumbers; var Seen: TNumbers; var Reward: Double; var IsOver: Boolean);
   end;
 
 var
@@ -77,6 +91,55 @@ procedure TShelf.Progress(Sender: TObject);
 begin
   Inc(Episodes);
   if Episodes = StopAt then Learner.Stop;
+end;
+
+constructor TLines.Create;
+var
+  I: Integer;
+begin
+  Learner := TQLearner.Create(nil);
+  Learner.OnStart := Start;
+  Learner.OnStep := Step;
+  for I := 0 to High(Lines) do Learner.Inputs.Add('line ' + IntToStr(I));
+  Learner.Choices.Add('serve', '0..5');
+end;
+
+destructor TLines.Destroy;
+begin
+  Learner.Free;
+end;
+
+function TLines.Look: TNumbers;
+var
+  I: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(Lines));
+  for I := 0 to High(Lines) do Result[I] := Lines[I];
+end;
+
+procedure TLines.Start(Sender: TObject; Seed: Int64; var Seen: TNumbers; var IsOver: Boolean);
+var
+  I: Integer;
+begin
+  Chance := FirstOf(Seed);
+  Time := 0;
+  for I := 0 to High(Lines) do Lines[I] := Trunc(8 * ShareOf(Chance));
+  Seen := Look;
+end;
+
+procedure TLines.Step(Sender: TObject; const Action: TNumbers; var Seen: TNumbers; var Reward: Double; var IsOver: Boolean);
+var
+  I: Integer;
+begin
+  I := Round(Action[0]);
+  Lines[I] := Max(0, Lines[I] - 1);
+  for I := 0 to High(Lines) do
+    if ShareOf(Chance) < 0.175 then
+      if Lines[I] < 10 then Inc(Lines[I]) else Reward := Reward - 1;
+  Inc(Time);
+  IsOver := Time = 100;
+  Seen := Look;
 end;
 
 function ErrorOf(Learner: TQLearner): string;
@@ -145,6 +208,131 @@ begin
   Other.Free;
 end;
 
+{ The slopes that it learns from are those of its outputs. }
+procedure TestNetwork;
+var
+  Network: TNetwork;
+  Rule, Read: TLearnedRule;
+  Chance: QWord;
+  Before, After: Double;
+  Kept, Moved: TNumbers;
+  I, Turn: Integer;
+  Wrong: string;
+
+  { Half of the squares of the errors, for outputs that should be 1 and -2 }
+  function ErrorNow: Double;
+  var
+    Outputs: TNumbers;
+  begin
+    Outputs := Network.Ask([0.7, -1.2, 3]);
+    Result := (Sqr(Outputs[0] - 1) + Sqr(Outputs[1] + 2)) / 2;
+  end;
+
+begin
+  Chance := FirstOf(5);
+  Network := TNetwork.Create([3, 5, 7, 2]);
+  Check(Length(Network.Weights) = 4 * 5 + 6 * 7 + 8 * 2, 'the weights of a network');
+  Network.Shuffle(Chance);
+  { One that all inputs reach, with numbers of all sizes }
+  for I := 0 to High(Network.Weights) do Network.Weights[I] := ShareOf(Chance) - 0.4;
+  Network.Shifts := [0.5, 0, 1];
+  Network.Scales := [2, 1, 0.5];
+  Kept := Copy(Network.Weights);
+  { The first step of Adam goes against the slope. A little more of one weight shows where that is. }
+  Before := ErrorNow;
+  Network.Teach([Network.Ask([0.7, -1.2, 3])[0] - 1, Network.Ask([0.7, -1.2, 3])[1] + 2]);
+  Network.Improve(1E-6);
+  Moved := Copy(Network.Weights);
+  Turn := 0;
+  for I := 0 to High(Kept) do
+  begin
+    Network.Weights := Copy(Kept);
+    Network.Weights[I] := Kept[I] + 1E-6;
+    After := ErrorNow;
+    if Abs(After - Before) < 1E-13 then
+    begin
+      if Abs(Moved[I] - Kept[I]) > 1E-12 then Inc(Turn);
+    end
+    else if (After > Before) <> (Moved[I] < Kept[I]) then Inc(Turn);
+  end;
+  Check(Turn = 0, Format('%d weights go the wrong way', [Turn]));
+  { It can learn what no straight line can: whether two are different }
+  Network.Free;
+  Network := TNetwork.Create([2, 16, 16, 1]);
+  Network.Shuffle(Chance);
+  for Turn := 1 to 2000 do
+  begin
+    for I := 0 to 3 do Network.Teach([Network.Ask([I div 2, I mod 2])[0] - Ord(I in [1, 2])]);
+    Network.Improve(0.003);
+  end;
+  for I := 0 to 3 do
+    Check(Abs(Network.Ask([I div 2, I mod 2])[0] - Ord(I in [1, 2])) < 0.05, 'different or not ' + IntToStr(I));
+  Network.Free;
+  Network := TNetwork.Create([2, 4, 3]);
+  Network.Shuffle(Chance);
+  Network.Shifts := [1, 2];
+  Rule := TLearnedRule.Create;
+  Rule.AddInput('a', nil);
+  Rule.AddInput('b', nil);
+  Rule.AddChoice('x', [1, 2, 3]);
+  Check(Rule.IsEmpty, 'no rule yet');
+  Rule.Network := Network;
+  Check(not Rule.IsEmpty and (Rule.StateCount = 0), 'a rule without a table');
+  Read := TLearnedRule.Create;
+  Read.LoadText(Rule.AsText);
+  Turn := 0;
+  for I := 0 to 99 do
+    if Read.ActionOf([I mod 10, I div 10]) <> Rule.ActionOf([I mod 10, I div 10]) then Inc(Turn);
+  Check((Turn = 0) and (Read.AsText = Rule.AsText), 'a network saved and read');
+  Wrong := '';
+  try
+    Read.LoadText('{"inputs": [{"name": "a", "cuts": []}], "choices": [{"name": "x", "values": [1, 2]}], '
+      + '"network": {"sizes": [1, 2], "shifts": [0], "scales": [1], "weights": [1, 2, 3]}}');
+  except
+    on E: ELearning do Wrong := E.Message;
+  end;
+  Check((Wrong <> '') and Read.IsEmpty, 'half of a network');
+  Wrong := '';
+  try
+    Read.LoadText('{"inputs": [{"name": "a", "cuts": []}], "choices": [{"name": "x", "values": [1, 2]}], '
+      + '"network": {"sizes": [1, 3], "shifts": [0], "scales": [1], "weights": [1, 2, 3, 4, 5, 6]}}');
+  except
+    on E: ELearning do Wrong := E.Message;
+  end;
+  Check((Wrong <> '') and Read.IsEmpty, 'a network of another rule');
+  Rule.Free;
+  Read.Free;
+end;
+
+procedure TestLines;
+var
+  World: TLines;
+  Table, First: Double;
+  Text: string;
+begin
+  World := TLines.Create;
+  World.Learner.Episodes := 400;
+  World.Learner.Trials := 50;
+  Check(World.Learner.Learn, 'a table for six lines');
+  Table := World.Learner.LearnedScore;
+  World.Learner.Method := lmNetwork;
+  Check(World.Learner.Learn, 'a network for six lines');
+  First := World.Learner.LearnedScore;
+  Check(First > Table, Format('the network loses %.2f and the table %.2f', [-First, -Table]));
+  Check(TextOfNumbers(World.Learner.Choose([2, 1, 9, 1, 2, 1])) = '2', 'the longest line');
+  Check(World.Learner.Gain > World.Learner.GainError, 'better than always the same line');
+  Text := World.Learner.Rule.AsText;
+  World.Learner.Episodes := 20;
+  World.Learner.Learn;
+  Check(World.Learner.Rule.AsText <> Text, 'less experience');
+  Text := World.Learner.Rule.AsText;
+  World.Learner.Learn;
+  Check(World.Learner.Rule.AsText = Text, 'the same seed learns the same network');
+  World.Learner.Neurons := 0;
+  Check(ErrorOf(World.Learner) <> '', 'no neurons');
+  World.Free;
+end;
+
 procedure TestShelf;
 var
   Shelf: TShelf;
@@ -165,6 +353,16 @@ begin
   Random(1000);
   Shelf.Learner.Learn;
   Check(Shelf.Learner.Rule.AsText = First, 'the same seed learns the same');
+  Shelf.Learner.Method := lmNetwork;
+  Check(Shelf.Learner.Learn, 'learns with a network');
+  First := '';
+  for I := 0 to 4 do First := First + TextOfNumbers(Shelf.Learner.Choose([I]));
+  Check(First = '32100', 'three are there every morning: ' + First);
+  Shelf.Episodes := 0;
+  Shelf.StopAt := 100;
+  Check(not Shelf.Learner.Learn and Shelf.Learner.Rule.IsEmpty, 'stopped with a network');
+  Shelf.StopAt := 0;
+  Shelf.Learner.Method := lmTable;
   Shelf.Learner.Inputs[0].Cuts := '1, 2, 3';
   Check(Shelf.Learner.Learn and (Shelf.Learner.Rule.StateCount = 4), 'with my limits');
   Shelf.Episodes := 0;
@@ -197,11 +395,14 @@ begin
   First.Choices.Add('order', '0..4');
   First.Discount := 0.9;
   First.Episodes := 77;
+  First.Method := lmNetwork;
+  First.Neurons := 9;
   Stream.WriteComponent(First);
   Stream.Position := 0;
   Stream.ReadComponent(Second);
   Check((Second.Inputs.Count = 1) and (Second.Inputs[0].Cuts = '1, 2') and (Second.Choices[0].Values = '0..4')
-    and (Second.Discount = First.Discount) and (Second.Episodes = 77), 'saved in a form');
+    and (Second.Discount = First.Discount) and (Second.Episodes = 77)
+    and (Second.Method = lmNetwork) and (Second.Neurons = 9), 'saved in a form');
   Stream.Free;
   First.Free;
   Second.Free;
@@ -210,7 +411,9 @@ end;
 begin
   TestNumbers;
   TestRule;
+  TestNetwork;
   TestShelf;
+  TestLines;
   TestStream;
   WriteLn(Format('LearningTests: %d of %d checks passed', [Checks - Failures, Checks]));
   if Failures > 0 then ExitCode := 1;

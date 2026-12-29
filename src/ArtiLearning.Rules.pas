@@ -1,5 +1,6 @@
-{ A learned rule: a table that says for every situation which choice is the best one. It needs nothing but the units of
-  Free Pascal, and a program that only uses a rule needs only this unit. }
+{ A learned rule: a table that says for every situation which choice is the best one, or a neural network that says how
+  good every choice is. It needs nothing but the units of Free Pascal, and a program that only uses a rule needs only this
+  unit and ArtiLearning.Networks. }
 unit ArtiLearning.Rules;
 
 {$ifdef FPC}{$mode delphi}{$H+}{$endif}
@@ -7,24 +8,27 @@ unit ArtiLearning.Rules;
 interface
 
 uses
-  SysUtils, Classes;
+  SysUtils, Classes, ArtiLearning.Networks;
 
 type
   { Something that the user of the component has to write in another way }
   ELearning = class(Exception);
 
-  TNumbers = array of Double;
+  TNumbers = ArtiLearning.Networks.TNumbers;
 
-  { What is seen before every decision is divided into levels. A situation is one level of every input. }
+  { With a table, what is seen before every decision is divided into levels. A situation is one level of every input.
+    A network sees the numbers themselves. }
   TLearnedRule = class
   private
     FInputNames, FChoiceNames: TStringList;
     FCuts, FValues: array of TNumbers;
     FTable: array of Integer;
+    FNetwork: TNetwork;
     function GetCuts(Index: Integer): TNumbers;
     function GetValues(Index: Integer): TNumbers;
     function GetTable(State: Integer): Integer;
     procedure SetTable(State, Value: Integer);
+    procedure SetNetwork(Value: TNetwork);
   public
     constructor Create;
     destructor Destroy; override;
@@ -35,6 +39,8 @@ type
     procedure AddChoice(const Name: string; const Values: TNumbers);
     { Makes an empty table when all inputs and choices are there. Raises ELearning when it is larger than this }
     procedure MakeTable(MostStates: Integer);
+    { Whether nothing has been learned yet }
+    function IsEmpty: Boolean;
     { How many situations there are, and how many actions: every value of a choice with every one of the others }
     function StateCount: Integer;
     function ActionCount: Integer;
@@ -42,7 +48,8 @@ type
     function StateOf(const Seen: TNumbers): Integer;
     { A value for every choice }
     function ActionValues(Action: Integer): TNumbers;
-    { What the rule says }
+    { What the rule says, as an action or as its values }
+    function ActionOf(const Seen: TNumbers): Integer;
     function Choose(const Seen: TNumbers): TNumbers;
     { JSON }
     function AsText: string;
@@ -55,6 +62,8 @@ type
     property Values[Index: Integer]: TNumbers read GetValues;
     { The action for a situation }
     property Table[State: Integer]: Integer read GetTable write SetTable;
+    { Instead of a table, or nil. It has an output for every action, and the largest one wins. The rule frees it. }
+    property Network: TNetwork read FNetwork write SetNetwork;
   end;
 
 { Numbers as people write them: "1, 3, 6" or "1..5" or both. Raises ELearning }
@@ -160,6 +169,7 @@ end;
 
 destructor TLearnedRule.Destroy;
 begin
+  FNetwork.Free;
   FInputNames.Free;
   FChoiceNames.Free;
   inherited Destroy;
@@ -172,6 +182,12 @@ begin
   FCuts := nil;
   FValues := nil;
   FTable := nil;
+  FreeAndNil(FNetwork);
+end;
+
+function TLearnedRule.IsEmpty: Boolean;
+begin
+  Result := (FTable = nil) and (FNetwork = nil);
 end;
 
 function TLearnedRule.GetCuts(Index: Integer): TNumbers;
@@ -193,6 +209,16 @@ procedure TLearnedRule.SetTable(State, Value: Integer);
 begin
   if (Value < 0) or (Value >= ActionCount) then raise ELearning.CreateFmt('There is no action %d.', [Value]);
   FTable[State] := Value;
+end;
+
+procedure TLearnedRule.SetNetwork(Value: TNetwork);
+begin
+  if Value = FNetwork then Exit;
+  if (Value <> nil) and ((Value.Sizes[0] <> Length(FCuts)) or (Value.Sizes[High(Value.Sizes)] <> ActionCount)) then
+    raise ELearning.Create('The network does not fit the inputs and choices.');
+  FNetwork.Free;
+  FNetwork := Value;
+  FTable := nil;
 end;
 
 procedure TLearnedRule.AddInput(const Name: string; const Cuts: TNumbers);
@@ -278,10 +304,24 @@ begin
   end;
 end;
 
+function TLearnedRule.ActionOf(const Seen: TNumbers): Integer;
+var
+  I: Integer;
+  Worth: TNumbers;
+begin
+  if IsEmpty then raise ELearning.Create('Nothing has been learned yet.');
+  if FNetwork = nil then Exit(FTable[StateOf(Seen)]);
+  if Length(Seen) <> Length(FCuts) then
+    raise ELearning.CreateFmt('The rule needs %d numbers and got %d.', [Length(FCuts), Length(Seen)]);
+  Worth := FNetwork.Ask(Seen);
+  Result := 0;
+  for I := 1 to High(Worth) do
+    if Worth[I] > Worth[Result] then Result := I;
+end;
+
 function TLearnedRule.Choose(const Seen: TNumbers): TNumbers;
 begin
-  if FTable = nil then raise ELearning.Create('Nothing has been learned yet.');
-  Result := ActionValues(FTable[StateOf(Seen)]);
+  Result := ActionValues(ActionOf(Seen));
 end;
 
 function TLearnedRule.AsText: string;
@@ -320,8 +360,21 @@ begin
       Item.Add('values', ArrayOf(FValues[I]));
     end;
     Numbers := TJSONArray.Create;
-    Root.Add('table', Numbers);
-    for I := 0 to High(FTable) do Numbers.Add(FTable[I]);
+    if FNetwork <> nil then
+    begin
+      for I := 0 to High(FNetwork.Sizes) do Numbers.Add(FNetwork.Sizes[I]);
+      Item := TJSONObject.Create;
+      Root.Add('network', Item);
+      Item.Add('sizes', Numbers);
+      Item.Add('shifts', ArrayOf(FNetwork.Shifts));
+      Item.Add('scales', ArrayOf(FNetwork.Scales));
+      Item.Add('weights', ArrayOf(FNetwork.Weights));
+    end
+    else
+    begin
+      Root.Add('table', Numbers);
+      for I := 0 to High(FTable) do Numbers.Add(FTable[I]);
+    end;
     Result := Root.AsJSON;
   finally
     Root.Free;
@@ -344,6 +397,37 @@ var
     for I := 0 to Source.Count - 1 do Result[I] := Source.Floats[I];
   end;
 
+  procedure LoadNetwork(Source: TJSONObject);
+  var
+    Sizes: array of Integer;
+    Made: TNetwork;
+    Count: Double;
+    I: Integer;
+  begin
+    Sizes := nil;
+    SetLength(Sizes, Source.Arrays['sizes'].Count);
+    for I := 0 to High(Sizes) do Sizes[I] := Source.Arrays['sizes'].Integers[I];
+    Count := 0;
+    for I := 0 to High(Sizes) do
+    begin
+      if Sizes[I] < 1 then raise ELearning.Create('The network of the rule has an empty layer.');
+      if I > 0 then Count := Count + (Sizes[I - 1] + 1.0) * Sizes[I];
+    end;
+    if (Length(Sizes) < 2) or (Count <> Source.Arrays['weights'].Count) or (Source.Arrays['shifts'].Count <> Sizes[0])
+      or (Source.Arrays['scales'].Count <> Sizes[0]) then
+      raise ELearning.Create('The network of the rule is not complete.');
+    Made := TNetwork.Create(Sizes);
+    try
+      Made.Weights := NumbersIn(Source.Arrays['weights']);
+      Made.Shifts := NumbersIn(Source.Arrays['shifts']);
+      Made.Scales := NumbersIn(Source.Arrays['scales']);
+      Network := Made;
+    except
+      Made.Free;
+      raise;
+    end;
+  end;
+
 begin
   Clear;
   Data := nil;
@@ -356,6 +440,11 @@ begin
       for I := 0 to List.Count - 1 do AddInput(List.Objects[I].Strings['name'], NumbersIn(List.Objects[I].Arrays['cuts']));
       List := Root.Arrays['choices'];
       for I := 0 to List.Count - 1 do AddChoice(List.Objects[I].Strings['name'], NumbersIn(List.Objects[I].Arrays['values']));
+      if Root.Find('network') <> nil then
+      begin
+        LoadNetwork(Root.Objects['network']);
+        Exit;
+      end;
       List := Root.Arrays['table'];
       MakeTable(List.Count);
       if StateCount <> List.Count then raise ELearning.Create('The table of the rule is not complete.');
