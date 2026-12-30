@@ -3,6 +3,38 @@
   "license": "MIT",
   "platforms": ["macos", "linux64", "win64"],
   "compiler": "3.2.4",
+  "studio": "0.2.2",
+  "libraries": [
+    {
+      "name": "onnxruntime",
+      "unit": "ArtiLearning.Onnx",
+      "license": "MIT",
+      "files": {
+        "macos-arm64": {
+          "version": "1.32.0",
+          "system": "14.0",
+          "url": "https://github.com/SaAkSin/arti-learning/releases/download/onnxruntime-1.32.0/macos-arm64.tar.gz",
+          "hash": "sha256:8f6c81278ffb0f3a86223560ab2eef9aa62d51e8c6f22c2afcbebd402506a00b"
+        },
+        "macos-x64": {
+          "version": "1.23.2",
+          "system": "13.4",
+          "url": "https://github.com/SaAkSin/arti-learning/releases/download/onnxruntime-1.32.0/macos-x64.tar.gz",
+          "hash": "sha256:33220e16097c16e18a066ef4de6fce9bef1d36e64efd7859ae116f67406fa5e7"
+        },
+        "linux64": {
+          "version": "1.32.0",
+          "url": "https://github.com/SaAkSin/arti-learning/releases/download/onnxruntime-1.32.0/linux64.tar.gz",
+          "hash": "sha256:7f8979913f5a330ff51ce3f47e990219995a0568979ddc663c7d333fb2855e26"
+        },
+        "win64": {
+          "version": "1.32.0",
+          "url": "https://github.com/SaAkSin/arti-learning/releases/download/onnxruntime-1.32.0/win64.tar.gz",
+          "hash": "sha256:5609fa7b1075963fdf1800fb34c327ba8c40b7a278a0cc17832c8db12cde2935"
+        }
+      }
+    }
+  ],
   "units": [
     "src"
   ],
