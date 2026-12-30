@@ -3,11 +3,11 @@
 
 폼에 `TQLearner`를 놓고, 무엇을 보고 무엇을 정하는지 적고, 이벤트 두 개를 씁니다. 시뮬레이션, 게임, 재고처럼 여러 번 해 볼 수 있는 일이면 됩니다. 표나 작은 신경망으로 Q 학습을 하며, Free Pascal의 기본 유닛만 씁니다. 파이썬이나 C 라이브러리는 필요 없습니다.
 
-다른 곳에서 학습한 ONNX 모델도 [ONNX Runtime으로 실행](#onnx-모델-실행)합니다. 이 기능을 쓰는 앱에만 라이브러리가 함께 들어갑니다.
+다른 곳에서 학습한 ONNX 모델은 `TOnnxRunner`가 [ONNX Runtime으로 실행](#onnx-모델-실행)합니다. 이 기능을 쓰는 앱에만 라이브러리가 함께 들어갑니다.
 
 ## 설치
 
-프로젝트 폴더에서 `arti add saaksin/arti-learning`을 실행하면 `arti.json`에 적히고 설치됩니다. 저장소를 직접 받았다면 아띠 스튜디오의 **Component > Install Packages...**에서 **Add File...**을 누르고 `packages/ArtiLearning.dpk`를 고릅니다. 팔레트의 **AI** 쪽에 `TQLearner`가 생깁니다. 코드에서만 쓰려면 `src`를 검색 경로에 더합니다.
+프로젝트 폴더에서 `arti add saaksin/arti-learning`을 실행하면 `arti.json`에 적히고 설치됩니다. 저장소를 직접 받았다면 아띠 스튜디오의 **Component > Install Packages...**에서 **Add File...**을 누르고 `packages/ArtiLearning.dpk`를 고릅니다. 팔레트의 **AI** 쪽에 `TQLearner`와 `TOnnxRunner`가 생깁니다. 코드에서만 쓰려면 `src`를 검색 경로에 더합니다.
 
 ## 사용 예
 
@@ -99,7 +99,30 @@ Order := Round(Rule.Choose([Stock])[0]);
 
 ## ONNX 모델 실행
 
-PyTorch, scikit-learn 등으로 학습해 `.onnx` 파일로 저장한 모델을 유닛 `ArtiLearning.Onnx`로 실행합니다. ONNX Runtime은 따로 설치하지 않습니다. 아띠 스튜디오 0.2.2 이상에서 이 유닛을 쓰는 프로그램을 빌드하면 라이브러리가 함께 들어갑니다. IDE 밖에서 컴파일했으면 `arti bundle <프로그램>`을 실행합니다.
+PyTorch, scikit-learn 등으로 학습해 `.onnx` 파일로 저장한 모델을 실행합니다. 폼에 `TOnnxRunner`를 놓고 `FileName`에 `flowers.onnx`, `Labels`에 꽃 이름을 한 줄에 하나씩 적습니다.
+
+```pascal
+procedure TForm1.GuessButtonClick(Sender: TObject);
+begin
+  ShowMessage('이 꽃은 ' + OnnxRunner1.BestLabel([5.1, 3.5, 1.4, 0.2]) + '입니다.');
+end;
+```
+
+| 속성, 메서드 | 뜻 |
+| --- | --- |
+| `FileName` | 모델 파일. 폴더를 적지 않으면 프로그램 옆에서 찾습니다. Mac의 앱이면 `Contents/Resources`에서 먼저 찾고, 없으면 앱 옆에서 찾습니다 |
+| `Labels` | 첫 번째 출력의 숫자가 각각 뜻하는 것 |
+| `Threads` | 한 번 물을 때 쓸 코어의 수. 0이면 모두 씁니다 |
+| `Ask`, `Run` | 숫자를 주고 답을 받기. 입력이 여러 개이면 `Run`을 씁니다 |
+| `Best`, `BestLabel` | 답에서 가장 큰 숫자의 자리(0부터)와 그 이름. 한 번에 한 줄씩 묻습니다 |
+| `Open`, `OpenData`, `Close`, `IsOpen` | 미리 열기, `TBytes`에서 열기, 닫기. 열지 않고 물으면 그때 엽니다. 여러 스레드에서 물으려면 먼저 `Open`을 부릅니다 |
+| `Description`, `Model` | 입력과 출력의 이름, 종류, 모양을 적은 글과, 연 모델(`TOnnxModel`) |
+
+ONNX Runtime은 따로 설치하지 않습니다. 아띠 스튜디오 0.2.2 이상에서 이 컴포넌트를 쓰는 프로그램을 빌드하면 라이브러리가 함께 들어갑니다. IDE 밖에서 컴파일했으면 `arti bundle <프로그램>`을 실행합니다. 모델 파일은 직접 프로그램 옆에 둡니다.
+
+### 코드에서만 쓰기
+
+폼 없이 유닛 `ArtiLearning.Onnx`만 쓸 수도 있습니다.
 
 ```pascal
 uses
