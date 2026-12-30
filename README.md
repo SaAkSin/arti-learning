@@ -149,7 +149,10 @@ ShowMessage(Answers[0].Name + ': ' + FloatToStr(Answers[0].Numbers[0]));
 
 ### 라이브러리 새로 만들기
 
-`scripts/pack-onnxruntime.sh`가 nuget.org의 공식 패키지에서 플랫폼별 압축 파일을 `build/onnxruntime`에 만들고 해시를 보여 줍니다. 이 저장소에 `onnxruntime-1.32.0` 같은 이름의 GitHub 릴리스를 만들어 올리고, 주소와 해시를 `arti.json`에 적습니다. 올린 파일은 바꾸지 않습니다.
+1. `scripts/pack-onnxruntime.sh`의 버전과 해시를 고치고 실행합니다. nuget.org의 공식 패키지에서 플랫폼별 압축 파일을 `build/onnxruntime`에 만들고 `arti.json`에 적을 해시를 보여 줍니다.
+2. `arti.json`의 버전, 해시와 주소를 고칩니다. 주소의 태그는 `onnxruntime-1.33.0`처럼 새 이름으로 합니다.
+3. `main`에 병합합니다. GitHub Actions의 **Libraries**가 파일을 다시 만들어 해시를 확인하고, 릴리스를 만들어 올립니다. 이미 올라간 파일은 바꾸지 않고 해시만 확인합니다.
+4. **Libraries**가 끝난 뒤 패키지의 새 버전 태그를 올립니다.
 
 ## 시험
 

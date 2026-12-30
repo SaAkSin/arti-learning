@@ -2,7 +2,8 @@
 # Makes the archives with ONNX Runtime for arti.json out of the official packages on nuget.org:
 # build/onnxruntime/<platform>.tar.gz, next to a directory with the same files.
 # Usage: scripts/pack-onnxruntime.sh [<platform>...]
-# Needs curl, unzip and arti, which ARTI can name. Nothing that is downloaded is run.
+# Needs curl and unzip. Nothing that is downloaded is run. When these files change, change
+# arti.json too: GitHub then makes the release (.github/workflows/libraries.yml).
 set -e
 cd "$(dirname "$0")/.."
 OUT=build/onnxruntime
@@ -41,8 +42,18 @@ for PLATFORM in "$@"; do
   rm -rf "${OUT:?}/$PLATFORM"
   mkdir "$OUT/$PLATFORM"
   unzip -q -j "$PACKAGE" "runtimes/$FILE" LICENSE ThirdPartyNotices.txt -d "$OUT/$PLATFORM"
-  # The hash of arti does not know rights, but the archive does.
+  # As "arti library pack" does it. The hash is that of the files and not of the archive.
   chmod 644 "$OUT/$PLATFORM"/*
   echo "$PLATFORM: ONNX Runtime $VERSION"
-  "${ARTI:-arti}" library pack "$OUT/$PLATFORM" "$OUT/$PLATFORM.tar.gz"
+  (
+    cd "$OUT/$PLATFORM"
+    LC_ALL=C
+    export LC_ALL
+    COPYFILE_DISABLE=1 tar --format ustar -czf "../$PLATFORM.tar.gz" -- *
+    for NAME in *; do
+      echo "$(sum "$NAME")  $NAME"
+    done > ../files.txt
+  )
+  echo "\"hash\": \"sha256:$(sum "$OUT/files.txt")\""
+  rm "$OUT/files.txt"
 done
