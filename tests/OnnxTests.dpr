@@ -5,7 +5,7 @@ program OnnxTests;
 
 uses
   {$ifdef UNIX}cthreads,{$endif}
-  SysUtils, Classes, Math, ArtiLearning.Onnx;
+  SysUtils, Classes, Math, ArtiLearning.Onnx, ArtiLearning.Runner;
 
 type
   TAsker = class(TThread)
@@ -191,6 +191,66 @@ begin
   Model.Free;
 end;
 
+procedure TestRunner;
+var
+  Runner, Other: TOnnxRunner;
+  Stream: TMemoryStream;
+  Data: TBytes;
+  Problem: string;
+begin
+  Runner := TOnnxRunner.Create(nil);
+  Runner.Name := 'Flowers';
+  Problem := '';
+  try
+    Runner.Open;
+  except
+    on E: EOnnx do Problem := E.Message;
+  end;
+  Check(Problem = 'Flowers has no FileName.', 'without a file');
+  Runner.FileName := 'rows.onnx';
+  Check(Runner.FullName = ExtractFilePath(ExpandFileName(ParamStr(0))) + 'rows.onnx', 'next to the program');
+  Check(not Runner.IsOpen, 'nothing is opened before it is needed');
+  Problem := '';
+  try
+    Runner.Ask([1, 2, 3]);
+  except
+    on E: EOnnx do Problem := E.Message;
+  end;
+  Check((Pos('There is no file', Problem) > 0) and not Runner.IsOpen, 'which is not there');
+  Runner.FileName := ExpandFileName(Models + 'rows.onnx');
+  Runner.Labels.Text := 'low'#10'high';
+  Check(Same(Runner.Ask([1, 2, 3]), [-1.5, 6]) and Runner.IsOpen, 'the answer');
+  Check((Runner.Best([1, 2, 3]) = 1) and (Runner.BestLabel([1, 2, 3]) = 'high'), 'the best answer');
+  Check(Runner.BestLabel([4, 0, -1]) = 'low', 'another one');
+  Check(Same(Runner.Run([OnnxTensor([1, 3], [1, 2, 3])])[1].Numbers, [1]), 'the second output');
+  Check(Runner.Description = 'input rows: Single [?, 3]' + LineEnding + 'output scores: Single [?, 2]' + LineEnding +
+    'output best: Int64 [?]', 'what is in the model: ' + Runner.Description);
+  Runner.Labels.Delete(1);
+  Check(Runner.BestLabel([1, 2, 3]) = '1', 'without a label');
+
+  { What a form keeps }
+  Runner.Threads := 2;
+  Check(not Runner.IsOpen, 'other settings close the model');
+  Stream := TMemoryStream.Create;
+  Stream.WriteComponent(Runner);
+  Stream.Position := 0;
+  Other := TOnnxRunner.Create(nil);
+  Stream.ReadComponent(Other);
+  Check((Other.FileName = Runner.FileName) and (Other.Threads = 2) and (Other.Labels.Text = Runner.Labels.Text),
+    'from a form');
+  Check(Same(Other.Ask([1, 2, 3]), [-1.5, 6]), 'and it answers');
+  Other.Free;
+  Stream.LoadFromFile(Runner.FileName);
+  Stream.Position := 0;
+  SetLength(Data, Stream.Size);
+  Stream.ReadBuffer(Data[0], Length(Data));
+  Stream.Free;
+  Runner.FileName := '';
+  Runner.OpenData(Data);
+  Check(Runner.Best([1, 2, 3]) = 1, 'a model from memory');
+  Runner.Free;
+end;
+
 begin
   Models := IncludeTrailingPathDelimiter(ParamStr(1));
   if GetEnvironmentVariable(OnnxVariable) = '' then
@@ -201,6 +261,7 @@ begin
     TestRows;
     TestKinds;
     TestWrong;
+    TestRunner;
   end;
   WriteLn(Format('OnnxTests: %d of %d checks passed', [Checks - Failures, Checks]));
   if Failures > 0 then ExitCode := 1;
