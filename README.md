@@ -3,6 +3,8 @@
 
 폼에 `TQLearner`를 놓고, 무엇을 보고 무엇을 정하는지 적고, 이벤트 두 개를 씁니다. 시뮬레이션, 게임, 재고처럼 여러 번 해 볼 수 있는 일이면 됩니다. 표나 작은 신경망으로 Q 학습을 하며, Free Pascal의 기본 유닛만 씁니다. 파이썬이나 C 라이브러리는 필요 없습니다.
 
+다른 곳에서 학습한 ONNX 모델도 [ONNX Runtime으로 실행](#onnx-모델-실행)합니다. 이 기능을 쓰는 앱에만 라이브러리가 함께 들어갑니다.
+
 ## 설치
 
 프로젝트 폴더에서 `arti add saaksin/arti-learning`을 실행하면 `arti.json`에 적히고 설치됩니다. 저장소를 직접 받았다면 아띠 스튜디오의 **Component > Install Packages...**에서 **Add File...**을 누르고 `packages/ArtiLearning.dpk`를 고릅니다. 팔레트의 **AI** 쪽에 `TQLearner`가 생깁니다. 코드에서만 쓰려면 `src`를 검색 경로에 더합니다.
@@ -95,12 +97,71 @@ Order := Round(Rule.Choose([Stock])[0]);
 
 어느 쪽이든 끝나면 연습에 쓰지 않은 실행으로 모든 "늘 똑같이 하기"와 비교합니다.
 
+## ONNX 모델 실행
+
+PyTorch, scikit-learn 등으로 학습해 `.onnx` 파일로 저장한 모델을 유닛 `ArtiLearning.Onnx`로 실행합니다. ONNX Runtime은 따로 설치하지 않습니다. 아띠 스튜디오 0.2.2 이상에서 이 유닛을 쓰는 프로그램을 빌드하면 라이브러리가 함께 들어갑니다. IDE 밖에서 컴파일했으면 `arti bundle <프로그램>`을 실행합니다.
+
+```pascal
+uses
+  ArtiLearning.Onnx;
+
+var
+  Model: TOnnxModel;
+  Scores: TNumbers;
+begin
+  Model := TOnnxModel.Create('flowers.onnx');
+  try
+    Scores := Model.Ask([5.1, 3.5, 1.4, 0.2]);
+  finally
+    Model.Free;
+  end;
+end;
+```
+
+입력이 여러 개이거나 모양을 직접 정하려면 `Run`을 씁니다. 숫자는 한 줄로 이어서 적습니다.
+
+```pascal
+Answers := Model.Run([OnnxTensor([1, 3, 224, 224], Pixels), OnnxTensor([1], [0.5])]);
+ShowMessage(Answers[0].Name + ': ' + FloatToStr(Answers[0].Numbers[0]));
+```
+
+| 이름 | 뜻 |
+| --- | --- |
+| `TOnnxModel.Create` | 파일이나 `TBytes`에서 모델을 엽니다. `Threads`는 한 번 실행할 때 쓸 코어의 수이고, 0이면 모두 씁니다 |
+| `Inputs`, `Outputs` | 이름, 숫자의 종류, 모양. 아무 크기나 되는 자리는 -1입니다 |
+| `Run` | 입력마다 텐서 하나를 순서대로 받고, 출력마다 하나를 돌려줍니다. 여러 스레드에서 함께 불러도 됩니다 |
+| `Ask` | 입력이 하나인 모델에 숫자만 주고 첫 번째 출력을 받습니다 |
+| `HasOnnx`, `OnnxVersion` | 라이브러리를 쓸 수 있는지, 그 버전 |
+
+- 숫자는 `Double`로 주고받고, 모델이 쓰는 종류로 바꿉니다. 정수는 2^53까지 정확합니다. 정수를 받는 입력에 소수나 범위를 넘는 수를 주면 `EOnnx`가 납니다.
+- 문자열, 16비트 실수, 목록은 다루지 않습니다. 그런 출력은 비어 있습니다.
+- CPU로만 계산합니다.
+- 라이브러리가 없어도 프로그램은 시작됩니다. 모델을 열 때 `EOnnx`가 납니다. 다른 라이브러리를 쓰려면 환경 변수 `ARTI_ONNXRUNTIME`에 파일의 전체 경로를 적습니다. ONNX Runtime 1.23 이상이어야 합니다.
+
+| 플랫폼 | ONNX Runtime | 필요한 것 | 받는 크기 |
+| --- | --- | --- | --- |
+| macOS Apple Silicon | 1.32.0 | macOS 14.0 이상 | 13MB |
+| macOS Intel | 1.23.2(Intel용으로 나온 마지막 버전) | macOS 13.4 이상 | 12MB |
+| 리눅스 x86-64 | 1.32.0 | glibc 2.28 이상, libstdc++ | 13MB |
+| 윈도우즈 x86-64 | 1.32.0 | Microsoft Visual C++ 재배포 가능 패키지(x64) | 7MB |
+
+앱에 들어가면 35~48MB(윈도우즈 21MB)를 차지합니다. ONNX Runtime의 라이선스(MIT)와 함께 쓰인 소프트웨어의 고지도 앱에 들어갑니다.
+
+### 라이브러리 새로 만들기
+
+1. `scripts/pack-onnxruntime.sh`의 버전과 해시를 고치고 실행합니다. nuget.org의 공식 패키지에서 플랫폼별 압축 파일을 `build/onnxruntime`에 만들고 `arti.json`에 적을 해시를 보여 줍니다.
+2. `arti.json`의 버전, 해시와 주소를 고칩니다. 주소의 태그는 `onnxruntime-1.33.0`처럼 새 이름으로 합니다.
+3. `main`에 병합합니다. GitHub Actions의 **Libraries**가 파일을 다시 만들어 해시를 확인하고, 릴리스를 만들어 올립니다. 이미 올라간 파일은 바꾸지 않고 해시만 확인합니다.
+4. **Libraries**가 끝난 뒤 패키지의 새 버전 태그를 올립니다.
+
 ## 시험
 
 ```sh
 tests/run.sh
 ```
 
+ONNX는 `scripts/pack-onnxruntime.sh`가 만든 라이브러리나 `ARTI_ONNXRUNTIME`이 가리키는 라이브러리로 시험합니다. 없으면 그 부분을 건너뜁니다.
+
 ## 라이선스
 
-[MIT](LICENSE)
+[MIT](LICENSE). ONNX Runtime은 Microsoft의 것이고 역시 MIT입니다.
