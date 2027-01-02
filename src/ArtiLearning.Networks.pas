@@ -72,7 +72,7 @@ function ShareOf(var State: QWord): Double;
 implementation
 
 uses
-  Math{$ifdef ARTI_FPC}, ArtiMatrix{$endif};
+  Math{$ifdef ARTI_FPC}, ArtiKernels, ArtiMatrix{$endif};
 
 {$push}{$Q-}{$R-}
 function NextOf(var State: QWord): QWord;
@@ -299,21 +299,25 @@ begin
     Source := PDouble(FManyValues[Layer - 1]);
     Target := PDouble(FManyValues[Layer]);
 {$ifdef ARTI_FPC}
-    { The one that is always added is the last one of every row, so the matrix leaves it out. }
-    Weight := PDouble(FWeights) + FFirsts[Layer];
-    MatMul(Count, Size, Before, 1, Source, Before, Weight, Before + 1, 0, Target, Size, Normal, Transposed);
-    for Row := 0 to Count - 1 do
+    { On a processor without vector instructions one after the other is faster. }
+    if VectorLevel <> vlPascal then
     begin
-      for I := 0 to Size - 1 do
+      { The one that is always added is the last one of every row, so the matrix leaves it out. }
+      Weight := PDouble(FWeights) + FFirsts[Layer];
+      MatMul(Count, Size, Before, 1, Source, Before, Weight, Before + 1, 0, Target, Size, Normal, Transposed);
+      for Row := 0 to Count - 1 do
       begin
-        Target[I] := Target[I] + Weight[I * (Before + 1) + Before];
-        if (Target[I] < 0) and (Layer < High(FSizes)) then Target[I] := 0;
+        for I := 0 to Size - 1 do
+        begin
+          Target[I] := Target[I] + Weight[I * (Before + 1) + Before];
+          if (Target[I] < 0) and (Layer < High(FSizes)) then Target[I] := 0;
+        end;
+        Inc(Target, Size);
       end;
-      Inc(Target, Size);
+      Continue;
     end;
-{$else}
-    for Row := 0 to Count - 1 do Forwards(Layer, Source + Row * Before, Target + Row * Size);
 {$endif}
+    for Row := 0 to Count - 1 do Forwards(Layer, Source + Row * Before, Target + Row * Size);
   end;
   Result := PDouble(FManyValues[High(FSizes)]);
 end;
@@ -337,21 +341,24 @@ begin
     Wrongs := PDouble(FManyErrors[Layer]);
     Error := PDouble(FManyErrors[Layer - 1]);
 {$ifdef ARTI_FPC}
-    Weight := PDouble(FWeights) + FFirsts[Layer];
-    Slope := PDouble(FSlopes) + FFirsts[Layer];
-    { A neuron that let nothing through has no part in it. }
-    if Layer < High(FSizes) then
-      for I := 0 to Count * Size - 1 do
-        if Target[I] <= 0 then Wrongs[I] := 0;
-    MatMul(Size, Before, Count, 1, Wrongs, Size, Source, Before, 1, Slope, Before + 1, Transposed, Normal);
-    for Row := 0 to Count - 1 do
-      for I := 0 to Size - 1 do
-        Slope[I * (Before + 1) + Before] := Slope[I * (Before + 1) + Before] + Wrongs[Row * Size + I];
-    if Layer > 1 then MatMul(Count, Before, Size, 1, Wrongs, Size, Weight, Before + 1, 0, Error, Before);
-{$else}
+    if VectorLevel <> vlPascal then
+    begin
+      Weight := PDouble(FWeights) + FFirsts[Layer];
+      Slope := PDouble(FSlopes) + FFirsts[Layer];
+      { A neuron that let nothing through has no part in it. }
+      if Layer < High(FSizes) then
+        for I := 0 to Count * Size - 1 do
+          if Target[I] <= 0 then Wrongs[I] := 0;
+      MatMul(Size, Before, Count, 1, Wrongs, Size, Source, Before, 1, Slope, Before + 1, Transposed, Normal);
+      for Row := 0 to Count - 1 do
+        for I := 0 to Size - 1 do
+          Slope[I * (Before + 1) + Before] := Slope[I * (Before + 1) + Before] + Wrongs[Row * Size + I];
+      if Layer > 1 then MatMul(Count, Before, Size, 1, Wrongs, Size, Weight, Before + 1, 0, Error, Before);
+      Continue;
+    end;
+{$endif}
     for Row := 0 to Count - 1 do
       Backwards(Layer, Source + Row * Before, Target + Row * Size, Wrongs + Row * Size, Error + Row * Before);
-{$endif}
   end;
   Inc(FExamples, Count);
 end;
