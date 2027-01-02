@@ -1,4 +1,5 @@
-{ A small neural network: every neuron of a layer looks at all of the layer before. It needs nothing but the units of Free Pascal. }
+{ A small neural network: every neuron of a layer looks at all of the layer before. It needs nothing but the units of Free Pascal.
+  With the one of Arti Studio (ARTI_FPC) ArtiMatrix, which comes with it, makes learning faster. }
 unit ArtiLearning.Networks;
 
 {$ifdef FPC}{$mode delphi}{$H+}{$endif}
@@ -21,11 +22,17 @@ type
     { Of the last question, for every layer }
     FValues: array of TNumbers;
     FErrors: array of TNumbers;
+    { The same of many examples at a time, one after the other }
+    FManyValues, FManyErrors: array of TNumbers;
     { Of the examples since the last Improve, and what Adam remembers }
     FSlopes, FSpeeds, FSquares: TNumbers;
     FExamples: Integer;
     FFirstPower, FSecondPower: Double;
     procedure Prepare;
+    procedure Remember;
+    { From one layer to the next one and back, for one example }
+    procedure Forwards(Layer: Integer; Source, Target: PDouble);
+    procedure Backwards(Layer: Integer; Source, Target, Wrongs, Error: PDouble);
   public
     { Every layer from the inputs to the outputs. Chance gives numbers from 0 to 1. }
     constructor Create(const Sizes: array of Integer);
@@ -36,6 +43,10 @@ type
     function Ask(const Inputs: TNumbers): TNumbers;
     { After Ask: how much every output is wrong, as the slope of the error }
     procedure Teach(const Slopes: TNumbers);
+    { The same for Count examples, whose numbers stand one after the other. The Free Pascal of Arti Studio does it
+      with the vector instructions of the processor, which add in another order than Ask. }
+    function AskMany(const Inputs: TNumbers; Count: Integer): PDouble;
+    procedure TeachMany(const Slopes: TNumbers; Count: Integer);
     { Changes the weights for the mean of the examples since the last time (Adam) }
     procedure Improve(const Speed: Double);
     { Moves the weights this part of the way to those of the other one }
@@ -61,7 +72,7 @@ function ShareOf(var State: QWord): Double;
 implementation
 
 uses
-  Math;
+  Math{$ifdef ARTI_FPC}, ArtiMatrix{$endif};
 
 {$push}{$Q-}{$R-}
 function NextOf(var State: QWord): QWord;
@@ -117,6 +128,8 @@ begin
     SetLength(FValues[I], FSizes[I]);
     SetLength(FErrors[I], FSizes[I]);
   end;
+  FManyValues := nil;
+  FManyErrors := nil;
   FSlopes := nil;
   FSpeeds := nil;
   FSquares := nil;
@@ -161,90 +174,186 @@ end;
 
 { The loops that take the time. Everything has the right length. }
 {$push}{$R-}{$Q-}
+procedure TNetwork.Forwards(Layer: Integer; Source, Target: PDouble);
+var
+  Neuron, I, Before: Integer;
+  Weight: PDouble;
+  Sum, Second, Third, Fourth: Double;
+begin
+  Before := FSizes[Layer - 1];
+  Weight := PDouble(FWeights) + FFirsts[Layer];
+  for Neuron := 0 to FSizes[Layer] - 1 do
+  begin
+    { Four sums at a time are three times as fast. Whoever writes the network in another language has to add in this
+      order too, to get the same numbers to the last digit. }
+    Sum := Weight[Before];
+    Second := 0;
+    Third := 0;
+    Fourth := 0;
+    I := 0;
+    while I + 3 < Before do
+    begin
+      Sum := Sum + Weight[I] * Source[I];
+      Second := Second + Weight[I + 1] * Source[I + 1];
+      Third := Third + Weight[I + 2] * Source[I + 2];
+      Fourth := Fourth + Weight[I + 3] * Source[I + 3];
+      Inc(I, 4);
+    end;
+    while I < Before do
+    begin
+      Sum := Sum + Weight[I] * Source[I];
+      Inc(I);
+    end;
+    Sum := (Sum + Second) + (Third + Fourth);
+    if (Sum < 0) and (Layer < High(FSizes)) then Sum := 0;
+    Target[Neuron] := Sum;
+    Inc(Weight, Before + 1);
+  end;
+end;
+
+procedure TNetwork.Backwards(Layer: Integer; Source, Target, Wrongs, Error: PDouble);
+var
+  Neuron, I, Before: Integer;
+  Weight, Slope: PDouble;
+  Wrong: Double;
+begin
+  Before := FSizes[Layer - 1];
+  Weight := PDouble(FWeights) + FFirsts[Layer];
+  Slope := PDouble(FSlopes) + FFirsts[Layer];
+  if Layer > 1 then
+    for I := 0 to Before - 1 do Error[I] := 0;
+  for Neuron := 0 to FSizes[Layer] - 1 do
+  begin
+    Wrong := Wrongs[Neuron];
+    { A neuron that let nothing through has no part in it. }
+    if (Wrong <> 0) and ((Layer = High(FSizes)) or (Target[Neuron] > 0)) then
+    begin
+      for I := 0 to Before - 1 do Slope[I] := Slope[I] + Wrong * Source[I];
+      Slope[Before] := Slope[Before] + Wrong;
+      if Layer > 1 then
+        for I := 0 to Before - 1 do Error[I] := Error[I] + Wrong * Weight[I];
+    end;
+    Inc(Weight, Before + 1);
+    Inc(Slope, Before + 1);
+  end;
+end;
+
+procedure TNetwork.Remember;
+begin
+  if FSlopes <> nil then Exit;
+  SetLength(FSlopes, Length(FWeights));
+  SetLength(FSpeeds, Length(FWeights));
+  SetLength(FSquares, Length(FWeights));
+end;
+
 function TNetwork.Ask(const Inputs: TNumbers): TNumbers;
 var
-  Layer, Neuron, I, Before: Integer;
-  Weight, Source, Target: PDouble;
-  Sum, Second, Third, Fourth: Double;
+  Layer, I: Integer;
 begin
   if Length(Inputs) <> FSizes[0] then
     raise EArgumentException.CreateFmt('The network needs %d numbers and got %d.', [FSizes[0], Length(Inputs)]);
   for I := 0 to High(Inputs) do FValues[0][I] := (Inputs[I] - FShifts[I]) * FScales[I];
-  Weight := PDouble(FWeights);
-  for Layer := 1 to High(FSizes) do
-  begin
-    Before := FSizes[Layer - 1];
-    Source := PDouble(FValues[Layer - 1]);
-    Target := PDouble(FValues[Layer]);
-    for Neuron := 0 to FSizes[Layer] - 1 do
-    begin
-      { Four sums at a time are three times as fast. Whoever writes the network in another language has to add in this
-        order too, to get the same numbers to the last digit. }
-      Sum := Weight[Before];
-      Second := 0;
-      Third := 0;
-      Fourth := 0;
-      I := 0;
-      while I + 3 < Before do
-      begin
-        Sum := Sum + Weight[I] * Source[I];
-        Second := Second + Weight[I + 1] * Source[I + 1];
-        Third := Third + Weight[I + 2] * Source[I + 2];
-        Fourth := Fourth + Weight[I + 3] * Source[I + 3];
-        Inc(I, 4);
-      end;
-      while I < Before do
-      begin
-        Sum := Sum + Weight[I] * Source[I];
-        Inc(I);
-      end;
-      Sum := (Sum + Second) + (Third + Fourth);
-      if (Sum < 0) and (Layer < High(FSizes)) then Sum := 0;
-      Target[Neuron] := Sum;
-      Inc(Weight, Before + 1);
-    end;
-  end;
+  for Layer := 1 to High(FSizes) do Forwards(Layer, PDouble(FValues[Layer - 1]), PDouble(FValues[Layer]));
   Result := FValues[High(FValues)];
 end;
 
 procedure TNetwork.Teach(const Slopes: TNumbers);
 var
-  Layer, Neuron, I, Before: Integer;
-  Weight, Slope, Source, Error: PDouble;
-  Wrong: Double;
+  Layer, I: Integer;
 begin
-  if FSlopes = nil then
-  begin
-    SetLength(FSlopes, Length(FWeights));
-    SetLength(FSpeeds, Length(FWeights));
-    SetLength(FSquares, Length(FWeights));
-  end;
+  Remember;
   for I := 0 to High(Slopes) do FErrors[High(FErrors)][I] := Slopes[I];
+  for Layer := High(FSizes) downto 1 do
+    Backwards(Layer, PDouble(FValues[Layer - 1]), PDouble(FValues[Layer]), PDouble(FErrors[Layer]),
+      PDouble(FErrors[Layer - 1]));
+  Inc(FExamples);
+end;
+
+function TNetwork.AskMany(const Inputs: TNumbers; Count: Integer): PDouble;
+var
+  Layer, Row, I, Before, Size: Integer;
+  Source, Target: PDouble;
+{$ifdef ARTI_FPC}
+  Weight: PDouble;
+{$endif}
+begin
+  if Length(Inputs) < Count * FSizes[0] then
+    raise EArgumentException.CreateFmt('The network needs %d numbers and got %d.',
+      [Count * FSizes[0], Length(Inputs)]);
+  SetLength(FManyValues, Length(FSizes));
+  SetLength(FManyErrors, Length(FSizes));
+  for Layer := 0 to High(FSizes) do
+    if Length(FManyValues[Layer]) < Count * FSizes[Layer] then
+    begin
+      SetLength(FManyValues[Layer], Count * FSizes[Layer]);
+      SetLength(FManyErrors[Layer], Count * FSizes[Layer]);
+    end;
+  Size := FSizes[0];
+  for Row := 0 to Count - 1 do
+    for I := 0 to Size - 1 do
+      FManyValues[0][Row * Size + I] := (Inputs[Row * Size + I] - FShifts[I]) * FScales[I];
+  for Layer := 1 to High(FSizes) do
+  begin
+    Before := FSizes[Layer - 1];
+    Size := FSizes[Layer];
+    Source := PDouble(FManyValues[Layer - 1]);
+    Target := PDouble(FManyValues[Layer]);
+{$ifdef ARTI_FPC}
+    { The one that is always added is the last one of every row, so the matrix leaves it out. }
+    Weight := PDouble(FWeights) + FFirsts[Layer];
+    MatMul(Count, Size, Before, 1, Source, Before, Weight, Before + 1, 0, Target, Size, Normal, Transposed);
+    for Row := 0 to Count - 1 do
+    begin
+      for I := 0 to Size - 1 do
+      begin
+        Target[I] := Target[I] + Weight[I * (Before + 1) + Before];
+        if (Target[I] < 0) and (Layer < High(FSizes)) then Target[I] := 0;
+      end;
+      Inc(Target, Size);
+    end;
+{$else}
+    for Row := 0 to Count - 1 do Forwards(Layer, Source + Row * Before, Target + Row * Size);
+{$endif}
+  end;
+  Result := PDouble(FManyValues[High(FSizes)]);
+end;
+
+procedure TNetwork.TeachMany(const Slopes: TNumbers; Count: Integer);
+var
+  Layer, Row, I, Before, Size: Integer;
+  Source, Target, Wrongs, Error: PDouble;
+{$ifdef ARTI_FPC}
+  Weight, Slope: PDouble;
+{$endif}
+begin
+  Remember;
+  for I := 0 to Count * FSizes[High(FSizes)] - 1 do FManyErrors[High(FSizes)][I] := Slopes[I];
   for Layer := High(FSizes) downto 1 do
   begin
     Before := FSizes[Layer - 1];
-    Source := PDouble(FValues[Layer - 1]);
-    Error := PDouble(FErrors[Layer - 1]);
+    Size := FSizes[Layer];
+    Source := PDouble(FManyValues[Layer - 1]);
+    Target := PDouble(FManyValues[Layer]);
+    Wrongs := PDouble(FManyErrors[Layer]);
+    Error := PDouble(FManyErrors[Layer - 1]);
+{$ifdef ARTI_FPC}
     Weight := PDouble(FWeights) + FFirsts[Layer];
     Slope := PDouble(FSlopes) + FFirsts[Layer];
-    if Layer > 1 then
-      for I := 0 to Before - 1 do Error[I] := 0;
-    for Neuron := 0 to FSizes[Layer] - 1 do
-    begin
-      Wrong := FErrors[Layer][Neuron];
-      { A neuron that let nothing through has no part in it. }
-      if (Wrong <> 0) and ((Layer = High(FSizes)) or (FValues[Layer][Neuron] > 0)) then
-      begin
-        for I := 0 to Before - 1 do Slope[I] := Slope[I] + Wrong * Source[I];
-        Slope[Before] := Slope[Before] + Wrong;
-        if Layer > 1 then
-          for I := 0 to Before - 1 do Error[I] := Error[I] + Wrong * Weight[I];
-      end;
-      Inc(Weight, Before + 1);
-      Inc(Slope, Before + 1);
-    end;
+    { A neuron that let nothing through has no part in it. }
+    if Layer < High(FSizes) then
+      for I := 0 to Count * Size - 1 do
+        if Target[I] <= 0 then Wrongs[I] := 0;
+    MatMul(Size, Before, Count, 1, Wrongs, Size, Source, Before, 1, Slope, Before + 1, Transposed, Normal);
+    for Row := 0 to Count - 1 do
+      for I := 0 to Size - 1 do
+        Slope[I * (Before + 1) + Before] := Slope[I * (Before + 1) + Before] + Wrongs[Row * Size + I];
+    if Layer > 1 then MatMul(Count, Before, Size, 1, Wrongs, Size, Weight, Before + 1, 0, Error, Before);
+{$else}
+    for Row := 0 to Count - 1 do
+      Backwards(Layer, Source + Row * Before, Target + Row * Size, Wrongs + Row * Size, Error + Row * Before);
+{$endif}
   end;
-  Inc(FExamples);
+  Inc(FExamples, Count);
 end;
 
 procedure TNetwork.Improve(const Speed: Double);

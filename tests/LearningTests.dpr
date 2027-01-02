@@ -304,6 +304,63 @@ begin
   Read.Free;
 end;
 
+{ Many examples at a time teach the same as one after the other. }
+procedure TestManyExamples;
+const
+  Count = 11;
+var
+  One, Many: TNetwork;
+  Chance: QWord;
+  Inputs, Slopes, Outputs: TNumbers;
+  Answers: PDouble;
+  Turn, Row, I: Integer;
+  Apart: Double;
+begin
+  Chance := FirstOf(9);
+  One := TNetwork.Create([5, 16, 9, 3]);
+  Many := TNetwork.Create([5, 16, 9, 3]);
+  One.Shuffle(Chance);
+  One.Shifts := [0.5, 0, 1, -1, 0.1];
+  One.Scales := [2, 1, 0.5, 1, 3];
+  Many.Assign(One);
+  Inputs := nil;
+  Slopes := nil;
+  SetLength(Inputs, Count * 5);
+  SetLength(Slopes, Count * 3);
+  Apart := 0;
+  for Turn := 1 to 100 do
+  begin
+    for I := 0 to High(Inputs) do Inputs[I] := 2 * ShareOf(Chance) - 1;
+    Answers := Many.AskMany(Inputs, Count);
+    for Row := 0 to Count - 1 do
+    begin
+      Outputs := Copy(One.Ask(Copy(Inputs, Row * 5, 5)));
+      for I := 0 to 2 do
+      begin
+        Apart := Max(Apart, Abs(Outputs[I] - Answers[I]));
+        { The sum, the product and the larger one of the first two }
+        case I of
+          0: Outputs[I] := Outputs[I] - Inputs[Row * 5] - Inputs[Row * 5 + 1];
+          1: Outputs[I] := Outputs[I] - Inputs[Row * 5] * Inputs[Row * 5 + 1];
+          2: Outputs[I] := Outputs[I] - Max(Inputs[Row * 5], Inputs[Row * 5 + 1]);
+        end;
+        Slopes[Row * 3 + I] := Outputs[I];
+      end;
+      One.Teach(Outputs);
+      Inc(Answers, 3);
+    end;
+    Many.TeachMany(Slopes, Count);
+    One.Improve(0.01);
+    Many.Improve(0.01);
+  end;
+  Check(Apart < 1E-9, 'the answers to many questions at a time are ' + FloatToStr(Apart) + ' apart');
+  Apart := 0;
+  for I := 0 to High(One.Weights) do Apart := Max(Apart, Abs(One.Weights[I] - Many.Weights[I]));
+  Check(Apart < 1E-9, 'the weights after many examples at a time are ' + FloatToStr(Apart) + ' apart');
+  One.Free;
+  Many.Free;
+end;
+
 procedure TestLines;
 var
   World: TLines;
@@ -412,6 +469,7 @@ begin
   TestNumbers;
   TestRule;
   TestNetwork;
+  TestManyExamples;
   TestShelf;
   TestLines;
   TestStream;
