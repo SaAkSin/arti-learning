@@ -606,11 +606,14 @@ end;
   the situation is worth. }
 procedure TQLearner.Study(Count, Ahead: Integer; const Speed: Double);
 var
-  I, J, Turn, Place, Next, Best, Inputs: Integer;
-  Look, Outputs, Slopes: TNumbers;
-  Target, Mean, Wrong, Weight: Double;
+  I, J, Turn, Place, Next, Best, Inputs, Outputs, Going: Integer;
+  Look, Following, Slopes: TNumbers;
+  Places, Rows: array[0..Lesson - 1] of Integer;
+  Targets, Weights: array[0..Lesson - 1] of Double;
+  Mean, Wrong, Weight: Double;
+  Pupil, Guide: PDouble;
 
-  function Worth(const Outputs: TNumbers; Action: Integer): Double;
+  function Worth(Outputs: PDouble; Action: Integer): Double;
   var
     I: Integer;
   begin
@@ -621,24 +624,31 @@ var
 
 begin
   Inputs := FInputs.Count;
+  Outputs := FActions + 1;
   Look := nil;
+  Following := nil;
   Slopes := nil;
-  SetLength(Look, Inputs);
-  SetLength(Slopes, FActions + 1);
+  SetLength(Look, Lesson * Inputs);
+  SetLength(Following, Lesson * Inputs);
+  SetLength(Slopes, Lesson * Outputs);
   for Turn := 1 to Count do
   begin
-    for I := 1 to Lesson do
+    { How many of the examples go on after the steps that are known }
+    Going := 0;
+    for I := 0 to Lesson - 1 do
     begin
       { Older steps are from a time when more was left to chance. }
       Place := FMemoryNext - 1 - NextChance(Ceil(FreshShare * FMemoryCount));
       if Place < 0 then Inc(Place, FMemoryCount);
+      Places[I] := Place;
+      for J := 0 to Inputs - 1 do Look[I * Inputs + J] := FLooks[Place * Inputs + J];
       { What the next steps have really brought, and then what the network expects }
-      Target := 0;
+      Targets[I] := 0;
       Weight := FRewardScale;
       Next := Place;
       for J := 1 to Ahead do
       begin
-        Target := Target + Weight * FMemory[Next].Reward;
+        Targets[I] := Targets[I] + Weight * FMemory[Next].Reward;
         Weight := Weight * FDiscount;
         if FMemory[Next].Following < 0 then
         begin
@@ -650,20 +660,37 @@ begin
       end;
       if Next >= 0 then
       begin
-        for J := 0 to Inputs - 1 do Look[J] := FLooks[Next * Inputs + J];
-        { One decides and the other one judges, or both would believe in the same luck. }
-        Best := NetworkChoice(FPupil, Look);
-        Target := Target + Weight * Worth(FGuide.Ask(Look), Best);
+        for J := 0 to Inputs - 1 do Following[Going * Inputs + J] := FLooks[Next * Inputs + J];
+        Rows[Going] := I;
+        Weights[Going] := Weight;
+        Inc(Going);
       end;
-      for J := 0 to Inputs - 1 do Look[J] := FLooks[Place * Inputs + J];
-      Outputs := FPupil.Ask(Look);
-      Wrong := EnsureRange(Worth(Outputs, FMemory[Place].Action) - Target, -1, 1);
-      Mean := Wrong / FActions;
-      for J := 0 to FActions - 1 do Slopes[J] := -Mean;
-      Slopes[FMemory[Place].Action] := Wrong - Mean;
-      Slopes[FActions] := Wrong;
-      FPupil.Teach(Slopes);
     end;
+    if Going > 0 then
+    begin
+      { One decides and the other one judges, or both would believe in the same luck. }
+      Pupil := FPupil.AskMany(Following, Going);
+      Guide := FGuide.AskMany(Following, Going);
+      for I := 0 to Going - 1 do
+      begin
+        Best := 0;
+        for J := 1 to FActions - 1 do
+          if Pupil[J] > Pupil[Best] then Best := J;
+        Targets[Rows[I]] := Targets[Rows[I]] + Weights[I] * Worth(Guide, Best);
+        Inc(Pupil, Outputs);
+        Inc(Guide, Outputs);
+      end;
+    end;
+    Pupil := FPupil.AskMany(Look, Lesson);
+    for I := 0 to Lesson - 1 do
+    begin
+      Wrong := EnsureRange(Worth(Pupil + I * Outputs, FMemory[Places[I]].Action) - Targets[I], -1, 1);
+      Mean := Wrong / FActions;
+      for J := 0 to FActions - 1 do Slopes[I * Outputs + J] := -Mean;
+      Slopes[I * Outputs + FMemory[Places[I]].Action] := Wrong - Mean;
+      Slopes[I * Outputs + FActions] := Wrong;
+    end;
+    FPupil.TeachMany(Slopes, Lesson);
     FPupil.Improve(Speed);
     FGuide.Follow(FPupil, GuideShare);
     FMean.Follow(FPupil, MeanShare);
